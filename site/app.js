@@ -431,6 +431,7 @@ mqLargo.addEventListener('change', () => { posicionarEmbarque(); requestAnimatio
 // ===== Mapa do fundo =====
 // No embarque, mostra a rota inteira. Na tela do bilhete, enquadra Feira de Santana abaixo dele e Salzburg acima.
 const mapa = $('mapa');
+const mapaAnim = $('mapaAnim');
 const pinos = () => [mapa.dataset.fsa.split(',').map(Number), mapa.dataset.szg.split(',').map(Number)];
 let viewBoxAtual = null;
 
@@ -475,7 +476,9 @@ function rectLayout(el) {
 
 function aplicarViewBox(vb) {
   viewBoxAtual = vb;
-  mapa.setAttribute('viewBox', vb.join(' '));
+  const v = vb.join(' ');
+  mapa.setAttribute('viewBox', v);
+  mapaAnim.setAttribute('viewBox', v);
 }
 
 // Zoom ancorado em Salzburg: o pino anda em linha reta na tela enquanto a escala muda em ritmo constante
