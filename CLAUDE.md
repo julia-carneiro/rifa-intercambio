@@ -41,7 +41,8 @@ site/ (estático, Cloudflare Pages)  --GET status / POST reservar-->  Apps Scrip
     - `liberarExpirados`, a cada 15 minutos.
   - IDs: `proximoId_` = maior `R####` existente + 1 (não depende do número da linha). `gravarVenda_` é a gravação única (site e venda manual), sempre dentro do lock.
   - `aoEditar`: marcar Pago numa venda EXPIRADA chama `reativarSePago_` (devolve os números se ainda livres; senão anota na Obs). Editar a coluna B de Números reinstala a fórmula.
-  - **Menu Rifa:** registrar venda manual, cancelar reserva e liberar reservas vencidas.
+  - A aba Vendas é a fonte da verdade: editar colunas A–H de uma linha (ou a rotina de 15 min) chama `sincronizarNumeros_`, que reconstrói Números!C:F a partir das vendas ativas. Linha com números e sem ID ganha ID, data, status, checkbox, qtd e valor; número em duas vendas ativas fica com a primeira e a outra recebe aviso na Obs.
+  - **Menu Rifa:** registrar venda manual, cancelar reserva e liberar vencidas/sincronizar abas.
   - Limitação: edição manual em Números!C:F no mesmo instante de uma reserva pode ser sobrescrita.
 
 ## Planilha "Rifa Intercâmbio Salzburg"

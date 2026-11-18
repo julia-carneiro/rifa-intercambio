@@ -14,7 +14,7 @@ function onOpen() {
     .addItem('Configurar automações (rodar 1x)', 'setup')
     .addItem('Registrar venda manual', 'registrarVendaManual')
     .addItem('Cancelar reserva da linha selecionada', 'cancelarVenda')
-    .addItem('Liberar reservas vencidas agora', 'liberarExpirados')
+    .addItem('Liberar vencidas e sincronizar abas agora', 'liberarExpirados')
     .addToUi();
 }
 
@@ -341,7 +341,17 @@ function aoEditar(e) {
 
   if (nome === ABA.NUM) { limparCache_(); return; }
   if (nome !== ABA.VENDAS) return;
-  if (e.range.getColumn() > COL.PAGO || e.range.getLastColumn() < COL.PAGO) { limparCache_(); return; }
+  if (e.range.getColumn() > COL.PAGO || e.range.getLastColumn() < COL.PAGO) {
+    if (e.range.getLastRow() < 2 || e.range.getColumn() > COL.STATUS) { limparCache_(); return; }
+    const lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try {
+      sincronizarNumeros_();
+    } finally {
+      lock.releaseLock();
+    }
+    return;
+  }
 
   if (e.range.getNumRows() === 1 && e.range.getNumColumns() === 1 && e.value === 'TRUE') {
     const lock = LockService.getScriptLock();
@@ -384,16 +394,6 @@ function reativarSePago_(shV, row) {
   SpreadsheetApp.getActive().toast(`${l[COL.ID - 1]} reativada: os números voltaram para ${l[COL.NOME - 1]}.`, 'Rifa', 8);
 }
 
-function liberarExpirados() {
-  const lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try {
-    liberarExpiradosSemLock_();
-  } finally {
-    lock.releaseLock();
-  }
-}
-
 function liberarExpiradosSemLock_() {
   const c = config_();
   const shV = SpreadsheetApp.getActive().getSheetByName(ABA.VENDAS);
@@ -413,6 +413,63 @@ function liberarExpiradosSemLock_() {
   });
   if (liberarOrfaos_(linhas, c)) mudou = true;
   if (mudou) limparCache_();
+}
+
+function liberarExpirados() {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    liberarExpiradosSemLock_();
+    sincronizarNumeros_();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// A aba Vendas é a fonte da verdade. Reconstrói Números!C:F a partir das vendas ativas (status OK ou em branco):
+// - linha com números e sem ID ganha ID, data, status OK, checkbox, quantidade e valor;
+// - número que aparece em duas vendas ativas fica com a primeira; a segunda recebe aviso na Obs.
+// Chamar dentro do lock.
+function sincronizarNumeros_() {
+  const ss = SpreadsheetApp.getActive();
+  const c = config_();
+  const shV = ss.getSheetByName(ABA.VENDAS);
+  const last = shV.getLastRow();
+  const extra = Array.from({ length: c.total }, () => ['', '', '', '']);
+  const conflitos = [];
+  if (last >= 2) {
+    const linhas = shV.getRange(2, 1, last - 1, 10).getValues();
+    linhas.forEach((l, i) => {
+      const status = String(l[COL.STATUS - 1] || '').trim().toUpperCase();
+      if (status && status !== 'OK') return;
+      const nums = [...new Set(String(l[COL.NUMS - 1]).split(/[^\d]+/).filter(Boolean).map(Number))].filter(n => n >= 0 && n < c.total);
+      if (!nums.length) return;
+      const row = i + 2;
+      if (!l[COL.ID - 1]) {
+        l[COL.ID - 1] = proximoId_(shV);
+        if (!(l[COL.DATA - 1] instanceof Date)) l[COL.DATA - 1] = new Date();
+        shV.getRange(row, COL.ZAP, 1, 2).setNumberFormat('@');
+        shV.getRange(row, COL.ID, 1, 2).setValues([[l[COL.ID - 1], l[COL.DATA - 1]]]);
+        shV.getRange(row, COL.STATUS).setValue('OK');
+        if (l[COL.PAGO - 1] !== true) shV.getRange(row, COL.PAGO).insertCheckboxes();
+        if (!l[COL.OBS - 1]) shV.getRange(row, COL.OBS).setValue('Venda anotada na planilha');
+      }
+      shV.getRange(row, COL.NUMS, 1, 3).setValues([[nums.map(n => pad_(n, c.total)).join(', '), nums.length, valor_(nums.length, c)]]);
+      const repetidos = [];
+      nums.forEach(n => {
+        if (extra[n][2]) { repetidos.push(pad_(n, c.total)); return; }
+        extra[n] = [l[COL.NOME - 1], l[COL.ZAP - 1], l[COL.ID - 1], l[COL.DATA - 1]];
+      });
+      if (repetidos.length) {
+        shV.getRange(row, COL.OBS).setValue(`Atenção: ${repetidos.join(', ')} já ${repetidos.length === 1 ? 'é' : 'são'} de outra venda`);
+        conflitos.push(`${l[COL.ID - 1]}: ${repetidos.join(', ')}`);
+      }
+    });
+  }
+  ss.getSheetByName(ABA.NUM).getRange(2, 3, c.total, 4).setValues(extra);
+  SpreadsheetApp.flush();
+  limparCache_();
+  if (conflitos.length) ss.toast(`Números em mais de uma venda: ${conflitos.join(' | ')}`, 'Rifa', 12);
 }
 
 // Números cuja venda foi apagada à mão da aba Vendas voltam a ficar livres.
