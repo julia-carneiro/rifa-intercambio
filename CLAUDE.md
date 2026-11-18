@@ -27,11 +27,11 @@ site/ (estático, Cloudflare Pages)  --GET status / POST reservar-->  Apps Scrip
   - Com `API_URL` vazio, roda em modo demonstração, com dados falsos e outros compradores simulados.
   - A grade é dividida em faixas de 100 números, com filtro "só disponíveis", busca e "Surpresinha".
   - A barra fixa mostra o carrinho. O checkout pede nome e WhatsApp e mostra o Pix (QR Code e copia e cola com valor), um botão de comprovante via wa.me e a seção "Meus números".
-  - Faz polling do status a cada 15s e quando a aba volta ao foco. Números do carrinho que forem comprados por outra pessoa saem com aviso.
+  - Faz polling do status a cada 30s e quando a aba volta ao foco (timeout de 15s; até carregar, tenta de novo em 3/6/12/20s e bloqueia cliques com aviso). Números do carrinho que forem comprados por outra pessoa saem com aviso.
 - `site/pix.js`: gera o BR Code estático com valor (EMV + CRC16-CCITT). Usa o ID da reserva como txid. Testado contra o exemplo do manual do BCB.
 - `site/vendor/qrcode.js`: QR Code de Kazuhiko Arase (MIT), empacotado para o navegador.
 - `apps-script/Code.gs`: a API.
-  - `doGet?action=status`: devolve a config e uma string com 500 caracteres L/R/P, sem dados pessoais. Fica em cache por 30s no CacheService.
+  - `doGet?action=status`: devolve a config e uma string com 500 caracteres L/R/P, sem dados pessoais. O status vem dos dados (Números!E + Pago da venda, `statusNumeros_`), não do texto da coluna B. Cache de 30s com chave de versão (`limparCache_` troca a versão; leitura lenta não grava dado velho).
   - `doGet?action=meus&zap=`: devolve as reservas daquele WhatsApp.
   - `doPost` com `action=reservar`: o body é JSON enviado como `text/plain`, para evitar o preflight de CORS.
   - **Concorrência:** a reserva roda dentro do `LockService`. Ela confere se todos os números estão livres; se algum não estiver, a reserva inteira é recusada e a resposta traz `conflito: [...]`.
@@ -39,7 +39,10 @@ site/ (estático, Cloudflare Pages)  --GET status / POST reservar-->  Apps Scrip
   - **Acionadores** (criados por `setup()`):
     - `aoEditar` (onEdit instalável): só limpa o cache quando ela mexe no Pago (o Status já muda pela fórmula).
     - `liberarExpirados`, a cada 15 minutos.
-  - **Menu Rifa:** cancelar reserva e liberar reservas vencidas.
+  - IDs: `proximoId_` = maior `R####` existente + 1 (não depende do número da linha). `gravarVenda_` é a gravação única (site e venda manual), sempre dentro do lock.
+  - `aoEditar`: marcar Pago numa venda EXPIRADA chama `reativarSePago_` (devolve os números se ainda livres; senão anota na Obs). Editar a coluna B de Números reinstala a fórmula.
+  - **Menu Rifa:** registrar venda manual, cancelar reserva e liberar reservas vencidas.
+  - Limitação: edição manual em Números!C:F no mesmo instante de uma reserva pode ser sobrescrita.
 
 ## Planilha "Rifa Intercâmbio Salzburg"
 
