@@ -103,16 +103,27 @@ const normZap_ = z => {
 
 // ---------- Leitura ----------
 
-// Status de cada número a partir dos dados: sem venda na coluna E = L; com venda, P se o Pago dela está marcado, senão R.
-// Não depende do texto da coluna B (se alguém digitar ali, a ARRAYFORMULA vira #REF! e o site seguiria funcionando).
+// Status de cada número a partir dos dados, olhando as DUAS abas:
+// - Números!E (venda dona do número), com o Pago dessa venda;
+// - qualquer linha ativa da aba Vendas (status OK ou vazio), pela lista da coluna Números.
+// Assim uma venda anotada à mão só numa das abas também bloqueia o número. Não depende do texto da coluna B.
 function statusNumeros_(c) {
   const ss = SpreadsheetApp.getActive();
-  const vendas = ss.getSheetByName(ABA.NUM).getRange(2, 5, c.total, 1).getValues().map(r => r[0]);
+  const vendaDoNumero = ss.getSheetByName(ABA.NUM).getRange(2, 5, c.total, 1).getValues().map(r => r[0]);
   const shV = ss.getSheetByName(ABA.VENDAS);
   const last = shV.getLastRow();
   const pago = {};
-  if (last >= 2) shV.getRange(2, 1, last - 1, COL.PAGO).getValues().forEach(l => { if (l[0]) pago[l[0]] = l[COL.PAGO - 1] === true; });
-  return vendas.map(id => (!id ? 'L' : pago[id] ? 'P' : 'R'));
+  const st = vendaDoNumero.map(id => (id ? 'R' : 'L'));
+  if (last >= 2) shV.getRange(2, 1, last - 1, COL.PAGO).getValues().forEach(l => {
+    const id = l[COL.ID - 1], status = String(l[COL.STATUS - 1] || 'OK').trim().toUpperCase(), estaPago = l[COL.PAGO - 1] === true;
+    if (id) pago[id] = estaPago;
+    if (status !== 'OK') return;
+    String(l[COL.NUMS - 1]).split(/[^\d]+/).filter(Boolean).map(Number).forEach(n => {
+      if (n >= 0 && n < c.total && st[n] !== 'P') st[n] = estaPago ? 'P' : 'R';
+    });
+  });
+  vendaDoNumero.forEach((id, n) => { if (id && pago[id]) st[n] = 'P'; });
+  return st;
 }
 
 function numerosOcupados_(pedidos, c) {
@@ -328,7 +339,9 @@ function aoEditar(e) {
     return;
   }
 
-  if (nome !== ABA.VENDAS || e.range.getColumn() > COL.PAGO || e.range.getLastColumn() < COL.PAGO) return;
+  if (nome === ABA.NUM) { limparCache_(); return; }
+  if (nome !== ABA.VENDAS) return;
+  if (e.range.getColumn() > COL.PAGO || e.range.getLastColumn() < COL.PAGO) { limparCache_(); return; }
 
   if (e.range.getNumRows() === 1 && e.range.getNumColumns() === 1 && e.value === 'TRUE') {
     const lock = LockService.getScriptLock();

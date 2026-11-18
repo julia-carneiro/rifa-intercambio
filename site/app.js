@@ -4,7 +4,7 @@
 const CONFIG = {
   API_URL: 'https://script.google.com/macros/s/AKfycbwp9WUU__m44LLcPkJ1-8Ncn142x8FXT8j6QDBH7anFkl_YDNs6Ghc_IMwZ6uGTD3oK/exec',
   TURNSTILE_SITEKEY: '0x4AAAAAAGGXCEVnanRHK8mF',
-  POLL_MS: 30000,
+  POLL_MS: 20000,
 };
 
 // Segura a primeira pintura até as fontes chegarem (no máximo 1,5 s), para não piscar a fonte do sistema.
