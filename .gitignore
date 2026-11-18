@@ -1,0 +1,6 @@
+script-properties.local
+*.local
+.env
+node_modules/
+.wrangler/
+divulgacao/*.html
