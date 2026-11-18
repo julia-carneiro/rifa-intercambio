@@ -494,8 +494,9 @@ function aplicarViewBox(vb) {
   mapaAnim.setAttribute('viewBox', v);
 }
 
-// Zoom ancorado em Salzburg: o pino anda em linha reta na tela enquanto a escala muda em ritmo constante
-// (escala logarítmica). Assim nada "escorrega" nem volta durante a animação.
+// Zoom ancorado em Salzburg: o pino anda em linha reta na tela enquanto a escala muda em ritmo constante.
+// Para não redesenhar os ~8 mil pontos a cada quadro, o SVG é desenhado UMA vez no enquadramento maior
+// (origem ou destino) e o zoom acontece com transform (placa de vídeo). No fim, o destino é aplicado de verdade.
 function animarViewBox(destino, ms) {
   const origem = viewBoxAtual || destino;
   const [, [ax, ay]] = pinos();
@@ -504,18 +505,38 @@ function animarViewBox(destino, ms) {
   const p0 = [(ax - origem[0]) * s0, (ay - origem[1]) * s0];
   const p1 = [(ax - destino[0]) * s1, (ay - destino[1]) * s1];
   const razao = destino[3] / destino[2];
-  const t0 = performance.now();
-  cancelAnimationFrame(animarViewBox.raf);
-  const passo = agora => {
-    const t = Math.min(1, (agora - t0) / ms);
-    const e = t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  const quadro = e => {
     const sc = Math.exp(Math.log(s0) + (Math.log(s1) - Math.log(s0)) * e);
     const px = p0[0] + (p1[0] - p0[0]) * e, py = p0[1] + (p1[1] - p0[1]) * e;
     const w = W / sc;
-    aplicarViewBox(t < 1 ? [ax - px / sc, ay - py / sc, w, w * razao] : destino);
-    if (t < 1) animarViewBox.raf = requestAnimationFrame(passo);
+    return [ax - px / sc, ay - py / sc, w, w * razao];
   };
-  animarViewBox.raf = requestAnimationFrame(passo);
+  const base = origem[2] >= destino[2] ? origem : destino;
+  const sBase = W / base[2];
+  const transform = vb => {
+    const sv = W / vb[2];
+    return `translate(${(base[0] - vb[0]) * sv}px, ${(base[1] - vb[1]) * sv}px) scale(${sv / sBase})`;
+  };
+  const passos = 24;
+  const frames = Array.from({ length: passos + 1 }, (_, i) => {
+    const t = i / passos;
+    const e = t < .5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    return { transform: transform(quadro(e)) };
+  });
+
+  const camadas = [mapa, mapaAnim];
+  camadas.forEach(el => el.getAnimations().forEach(a => a.cancel()));
+  aplicarViewBox(base);
+  if (!mapa.animate || reduzMovimento()) { aplicarViewBox(destino); return; }
+  let feitas = 0;
+  camadas.forEach(el => {
+    const a = el.animate(frames, { duration: ms, easing: 'linear', fill: 'forwards' });
+    a.onfinish = () => {
+      if (++feitas < camadas.length) return;
+      aplicarViewBox(destino);
+      camadas.forEach(c => c.getAnimations().forEach(x => x.cancel()));
+    };
+  });
 }
 
 function enquadrarMapa(ms = 0) {
@@ -530,7 +551,7 @@ window.addEventListener('resize', () => {
   if (document.documentElement.classList.contains('carregando')) return;
   cancelAnimationFrame(resizeRaf);
   resizeRaf = requestAnimationFrame(() => {
-    cancelAnimationFrame(animarViewBox.raf);
+    [mapa, mapaAnim].forEach(el => el.getAnimations().forEach(a => a.cancel()));
     if (state.tela === 'intro') enquadrarMapa();
     else aplicarViewBox(quadroRota());
   });
