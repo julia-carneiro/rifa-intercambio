@@ -3,4 +3,3 @@ script-properties.local
 .env
 node_modules/
 .wrangler/
-divulgacao/*.html

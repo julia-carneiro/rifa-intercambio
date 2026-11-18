@@ -2,6 +2,7 @@ const ABA = { NUM: 'Números', VENDAS: 'Vendas', PAINEL: 'Painel' };
 const LIMITE_POR_RESERVA = 50;
 const LIMITE_RESERVAS_ABERTAS = 3;
 const CACHE_KEY = 'status_v1';
+const VERSAO_KEY = 'status_versao';
 const CACHE_TTL = 30;
 
 const COL = { ID: 1, DATA: 2, NOME: 3, ZAP: 4, NUMS: 5, QTD: 6, VALOR: 7, STATUS: 8, PAGO: 9, OBS: 10 };
@@ -11,6 +12,7 @@ const COL = { ID: 1, DATA: 2, NOME: 3, ZAP: 4, NUMS: 5, QTD: 6, VALOR: 7, STATUS
 function onOpen() {
   SpreadsheetApp.getUi().createMenu('Rifa')
     .addItem('Configurar automações (rodar 1x)', 'setup')
+    .addItem('Registrar venda manual', 'registrarVendaManual')
     .addItem('Cancelar reserva da linha selecionada', 'cancelarVenda')
     .addItem('Liberar reservas vencidas agora', 'liberarExpirados')
     .addToUi();
@@ -101,22 +103,40 @@ const normZap_ = z => {
 
 // ---------- Leitura ----------
 
+// Status de cada número a partir dos dados: sem venda na coluna E = L; com venda, P se o Pago dela está marcado, senão R.
+// Não depende do texto da coluna B (se alguém digitar ali, a ARRAYFORMULA vira #REF! e o site seguiria funcionando).
+function statusNumeros_(c) {
+  const ss = SpreadsheetApp.getActive();
+  const vendas = ss.getSheetByName(ABA.NUM).getRange(2, 5, c.total, 1).getValues().map(r => r[0]);
+  const shV = ss.getSheetByName(ABA.VENDAS);
+  const last = shV.getLastRow();
+  const pago = {};
+  if (last >= 2) shV.getRange(2, 1, last - 1, COL.PAGO).getValues().forEach(l => { if (l[0]) pago[l[0]] = l[COL.PAGO - 1] === true; });
+  return vendas.map(id => (!id ? 'L' : pago[id] ? 'P' : 'R'));
+}
+
+function numerosOcupados_(pedidos, c) {
+  const st = statusNumeros_(c);
+  return pedidos.filter(n => st[n] !== 'L');
+}
+
+// Cache com versão: uma leitura lenta que começou antes de uma reserva não grava resultado velho por cima.
 function statusPublico_() {
   const cache = CacheService.getScriptCache();
   const hit = cache.get(CACHE_KEY);
   if (hit) return JSON.parse(hit);
 
+  const versao = cache.get(VERSAO_KEY) || '';
   const c = config_();
-  const st = SpreadsheetApp.getActive().getSheetByName(ABA.NUM)
-    .getRange(2, 2, c.total, 1).getValues()
-    .map(r => (r[0] === 'Pago' ? 'P' : r[0] === 'Reservado' ? 'R' : 'L')).join('');
-  const out = { ok: true, config: c, status: st, atualizadoEm: new Date().toISOString() };
-  cache.put(CACHE_KEY, JSON.stringify(out), CACHE_TTL);
+  const out = { ok: true, config: c, status: statusNumeros_(c).join(''), atualizadoEm: new Date().toISOString() };
+  if ((cache.get(VERSAO_KEY) || '') === versao) cache.put(CACHE_KEY, JSON.stringify(out), CACHE_TTL);
   return out;
 }
 
 function limparCache_() {
-  CacheService.getScriptCache().remove(CACHE_KEY);
+  const cache = CacheService.getScriptCache();
+  cache.put(VERSAO_KEY, Utilities.getUuid(), 21600);
+  cache.remove(CACHE_KEY);
 }
 
 function minhasReservas_(zapRaw) {
@@ -167,17 +187,13 @@ function reservar_(body) {
   try {
     liberarExpiradosSemLock_();
 
-    const ss = SpreadsheetApp.getActive();
-    const shN = ss.getSheetByName(ABA.NUM);
-    const shV = ss.getSheetByName(ABA.VENDAS);
-    const dados = shN.getRange(2, 1, c.total, 6).getValues();
-
-    const ocupados = pedidos.filter(n => dados[n][1] !== 'Livre');
+    const ocupados = numerosOcupados_(pedidos, c);
     if (ocupados.length) {
       limparCache_();
       return { ok: false, conflito: ocupados, erro: 'Alguns números acabaram de ser reservados por outra pessoa' };
     }
 
+    const shV = SpreadsheetApp.getActive().getSheetByName(ABA.VENDAS);
     const last = shV.getLastRow();
     const abertas = last < 2 ? 0 : shV.getRange(2, 1, last - 1, 10).getValues()
       .filter(l => l[COL.STATUS - 1] === 'OK' && l[COL.PAGO - 1] !== true && normZap_(l[COL.ZAP - 1]) === zap).length;
@@ -185,32 +201,53 @@ function reservar_(body) {
       return { ok: false, erro: 'Você já tem reservas aguardando Pix. Fala comigo no WhatsApp!' };
     }
 
-    const row = last + 1;
-    const id = 'R' + String(row - 1).padStart(4, '0');
-    const agora = new Date();
-    const nums = pedidos.sort((a, b) => a - b).map(n => pad_(n, c.total));
-    const valor = valor_(nums.length, c);
-
-    if (row > shV.getMaxRows()) shV.insertRowsAfter(shV.getMaxRows(), 200);
-    shV.getRange(row, COL.ZAP, 1, 2).setNumberFormat('@');
-    shV.getRange(row, 1, 1, 7).setValues([[id, agora, nomeCelula, zap, nums.join(', '), nums.length, valor]]);
-    shV.getRange(row, COL.STATUS).setValue('OK');
-    shV.getRange(row, COL.PAGO).insertCheckboxes();
-    shV.getRange(row, COL.OBS).setValue('Reserva pelo site');
-
-    const extra = dados.map(d => d.slice(2, 6));
-    pedidos.forEach(n => { extra[n] = [nomeCelula, zap, id, agora]; });
-    shN.getRange(2, 3, c.total, 4).setValues(extra);
-    SpreadsheetApp.flush();
-    limparCache_();
-
-    const expiraEm = new Date(agora.getTime() + c.horasReserva * 3600 * 1000);
-    resultado = { ok: true, id, numeros: nums, valor, criadoEm: agora.toISOString(), expiraEm: expiraEm.toISOString() };
+    const v = gravarVenda_({ pedidos, nomeCelula, zap, c, obs: 'Reserva pelo site', pago: false });
+    const expiraEm = new Date(v.agora.getTime() + c.horasReserva * 3600 * 1000);
+    resultado = { ok: true, id: v.id, numeros: v.nums, valor: v.valor, criadoEm: v.agora.toISOString(), expiraEm: expiraEm.toISOString() };
   } finally {
     lock.releaseLock();
   }
   if (resultado && resultado.ok) notificarReserva_(resultado, nome, zap);
   return resultado;
+}
+
+// Próximo ID = maior ID numérico existente + 1. Não usa o número da linha: se uma linha for apagada,
+// contar linhas repetiria o ID da última venda e duas vendas passariam a dividir números.
+function proximoId_(shV) {
+  const last = shV.getLastRow();
+  let max = 0;
+  if (last >= 2) shV.getRange(2, COL.ID, last - 1, 1).getValues().forEach(([v]) => {
+    const m = /^R(\d+)$/.exec(String(v).trim());
+    if (m) max = Math.max(max, Number(m[1]));
+  });
+  return 'R' + String(max + 1).padStart(4, '0');
+}
+
+// Grava uma venda nas abas Vendas e Números. Chamar sempre dentro do lock e depois de conferir que os números estão livres.
+function gravarVenda_({ pedidos, nomeCelula, zap, c, obs, pago }) {
+  const ss = SpreadsheetApp.getActive();
+  const shV = ss.getSheetByName(ABA.VENDAS);
+  const shN = ss.getSheetByName(ABA.NUM);
+  const id = proximoId_(shV);
+  const row = shV.getLastRow() + 1;
+  const agora = new Date();
+  const nums = pedidos.slice().sort((a, b) => a - b).map(n => pad_(n, c.total));
+  const valor = valor_(nums.length, c);
+
+  if (row > shV.getMaxRows()) shV.insertRowsAfter(shV.getMaxRows(), 200);
+  shV.getRange(row, COL.ZAP, 1, 2).setNumberFormat('@');
+  shV.getRange(row, 1, 1, 7).setValues([[id, agora, nomeCelula, zap, nums.join(', '), nums.length, valor]]);
+  shV.getRange(row, COL.STATUS).setValue('OK');
+  shV.getRange(row, COL.PAGO).insertCheckboxes().setValue(!!pago);
+  shV.getRange(row, COL.OBS).setValue(obs);
+
+  const rng = shN.getRange(2, 3, c.total, 4);
+  const extra = rng.getValues();
+  pedidos.forEach(n => { extra[n] = [nomeCelula, zap, id, agora]; });
+  rng.setValues(extra);
+  SpreadsheetApp.flush();
+  limparCache_();
+  return { id, nums, valor, agora };
 }
 
 // E-mail a cada reserva nova. Vai para NOTIFICAR_EMAIL (Script Properties) ou para a dona do script.
@@ -280,11 +317,58 @@ function liberarNumeros_(idVenda) {
   if (mudou) rng.setValues(dados);
 }
 
-// O Status já muda sozinho pela fórmula; aqui só limpa o cache para o site mostrar na hora.
 function aoEditar(e) {
   const sh = e.range.getSheet();
-  if (sh.getName() !== ABA.VENDAS || e.range.getColumn() > COL.PAGO || e.range.getLastColumn() < COL.PAGO) return;
+  const nome = sh.getName();
+
+  if (nome === ABA.NUM && e.range.getColumn() <= 2 && e.range.getLastColumn() >= 2) {
+    instalarFormulaStatus_(SpreadsheetApp.getActive());
+    limparCache_();
+    SpreadsheetApp.getActive().toast('A coluna Status é calculada sozinha; a fórmula foi reinstalada.', 'Rifa', 6);
+    return;
+  }
+
+  if (nome !== ABA.VENDAS || e.range.getColumn() > COL.PAGO || e.range.getLastColumn() < COL.PAGO) return;
+
+  if (e.range.getNumRows() === 1 && e.range.getNumColumns() === 1 && e.value === 'TRUE') {
+    const lock = LockService.getScriptLock();
+    lock.waitLock(20000);
+    try {
+      reativarSePago_(sh, e.range.getRow());
+    } finally {
+      lock.releaseLock();
+    }
+  }
   limparCache_();
+}
+
+// Pix caiu depois que a reserva expirou: se os números ainda estão livres, devolve a venda; senão, avisa quais já são de outra pessoa.
+function reativarSePago_(shV, row) {
+  if (row < 2) return;
+  const l = shV.getRange(row, 1, 1, 10).getValues()[0];
+  if (l[COL.STATUS - 1] !== 'EXPIRADA') return;
+  const c = config_();
+  const pedidos = String(l[COL.NUMS - 1]).split(',').map(s => s.trim()).filter(s => /^\d+$/.test(s)).map(Number)
+    .filter(n => n >= 0 && n < c.total);
+  if (!pedidos.length) return;
+
+  const ocupados = numerosOcupados_(pedidos, c);
+  if (ocupados.length) {
+    const lista = ocupados.map(n => pad_(n, c.total)).join(', ');
+    shV.getRange(row, COL.OBS).setValue(`Pago após expirar, mas ${lista} já ${ocupados.length === 1 ? 'é' : 'são'} de outra pessoa`);
+    SpreadsheetApp.getActive().toast(`Não deu para reativar ${l[COL.ID - 1]}: ${lista} já ${ocupados.length === 1 ? 'foi vendido' : 'foram vendidos'}.`, 'Rifa', 10);
+    return;
+  }
+
+  const rng = SpreadsheetApp.getActive().getSheetByName(ABA.NUM).getRange(2, 3, c.total, 4);
+  const extra = rng.getValues();
+  pedidos.forEach(n => { extra[n] = [l[COL.NOME - 1], l[COL.ZAP - 1], l[COL.ID - 1], l[COL.DATA - 1]]; });
+  rng.setValues(extra);
+  shV.getRange(row, COL.QTD, 1, 2).setValues([[pedidos.length, valor_(pedidos.length, c)]]);
+  shV.getRange(row, COL.STATUS).setValue('OK');
+  shV.getRange(row, COL.OBS).setValue('Reativada: pago após expirar');
+  SpreadsheetApp.flush();
+  SpreadsheetApp.getActive().toast(`${l[COL.ID - 1]} reativada: os números voltaram para ${l[COL.NOME - 1]}.`, 'Rifa', 8);
 }
 
 function liberarExpirados() {
@@ -353,3 +437,39 @@ function cancelarVenda() {
     lock.releaseLock();
   }
 }
+
+// Menu: registra uma venda feita fora do site (dinheiro, Pix direto), pela mesma gravação que o site usa.
+function registrarVendaManual() {
+  const ui = SpreadsheetApp.getUi();
+  const pergunta = (t, d) => {
+    const r = ui.prompt('Venda manual', t + (d ? `\n${d}` : ''), ui.ButtonSet.OK_CANCEL);
+    return r.getSelectedButton() === ui.Button.OK ? r.getResponseText().trim() : null;
+  };
+  const c = config_();
+  const numsTxt = pergunta('Números', 'Ex.: 7, 23, 150');
+  if (numsTxt === null) return;
+  const pedidos = [...new Set(numsTxt.split(/[^\d]+/).filter(Boolean).map(Number))];
+  if (!pedidos.length || pedidos.some(n => n < 0 || n >= c.total)) return ui.alert(`Números inválidos. Use de 0 a ${c.total - 1}.`);
+  const nomeTxt = pergunta('Nome do comprador');
+  if (nomeTxt === null) return;
+  const nome = nomeTxt.normalize('NFC').replace(/[^\p{L}\p{M} '.-]/gu, '').replace(/\s+/g, ' ').trim().slice(0, 80);
+  if (nome.replace(/[^\p{L}]/gu, '').length < 2) return ui.alert('Escreva o nome só com letras.');
+  const zapTxt = pergunta('WhatsApp (opcional)', 'Com DDD. Pode deixar em branco.');
+  if (zapTxt === null) return;
+  const pago = ui.alert('Já está pago?', ui.ButtonSet.YES_NO) === ui.Button.YES;
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try {
+    const ocupados = numerosOcupados_(pedidos, c);
+    if (ocupados.length) return ui.alert(`Já reservados ou vendidos: ${ocupados.map(n => pad_(n, c.total)).join(', ')}`);
+    const nomeCelula = /^[=+\-@']/.test(nome) ? "'" + nome : nome;
+    const v = gravarVenda_({ pedidos, nomeCelula, zap: normZap_(zapTxt), c, obs: 'Venda manual', pago });
+    ui.alert(`Venda ${v.id} registrada: ${v.nums.join(', ')} (${v.valor.toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' })}).`);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// Limitação conhecida: reservar_, liberarNumeros_ e liberarOrfaos_ reescrevem Números!C:F inteiro dentro do lock.
+// Uma edição manual nessas colunas no mesmo instante de uma reserva pode ser sobrescrita. Edite pela aba Vendas ou pelo menu.

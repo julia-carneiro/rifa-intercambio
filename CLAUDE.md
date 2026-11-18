@@ -58,7 +58,7 @@ ID: `1CqaLWqCBuR9bqShH9lJ_cfBIsAy_-4cZ2DnaVnSCyaI` (Drive de juliacgsouza@gmail.
 
 No ar em https://julianaaustria.pages.dev (Cloudflare Pages, projeto `julianaaustria`, deploy: `npx wrangler pages deploy ./site --project-name=julianaaustria --branch=main`). Turnstile widget `julianaaustria` aceita `julianaaustria.pages.dev` e `localhost`. Planilha zerada em 18/11/2026 para o lançamento.
 
-Peças de divulgação em `divulgacao/` (`gerar.py` monta `story.html` e `og.html`; as imagens saem com Chrome headless): `story-instagram.png` (1080×1920) e `site/og.png` (prévia de link).
+Peças de divulgação em `divulgacao/`: os modelos `og.html` (prévia de link → `site/og.png`, 1200×630) e `story.html` (→ `story-instagram.png`, 1080×1920) usam `foto.jpg` da mesma pasta. O comando de render está no comentário do topo de cada HTML (Chrome headless).
 
 Pendente:
 1. Colar o `Code.gs` atual no Apps Script, preencher as Script Properties (`TURNSTILE_SECRET`, `HOSTS_PERMITIDOS=julianaaustria.pages.dev`, `NOTIFICAR_EMAIL` opcional), rodar `setup()` e publicar nova versão da implantação.

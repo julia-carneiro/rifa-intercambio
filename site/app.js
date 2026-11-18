@@ -62,8 +62,14 @@ function valor(qtd) {
 const api = {
   async status() {
     if (DEMO) return demo.status();
-    const r = await fetch(`${CONFIG.API_URL}?action=status`, { cache: 'no-store' });
-    return r.json();
+    const ctl = new AbortController();
+    const t = setTimeout(() => ctl.abort(), 15000);
+    try {
+      const r = await fetch(`${CONFIG.API_URL}?action=status`, { cache: 'no-store', signal: ctl.signal });
+      return await r.json();
+    } finally {
+      clearTimeout(t);
+    }
   },
   async reservar(body) {
     if (DEMO) return demo.reservar(body);
@@ -143,21 +149,48 @@ const demo = (() => {
 
 // ===== Estado vindo do servidor =====
 
+// Enquanto o status nunca chegou, tenta de novo com espera crescente (3 s, 6 s, 12 s, até 20 s).
+let tentativaInicial = 0;
+let retryTimer = null;
+
 async function atualizar({ silencioso = false } = {}) {
+  clearTimeout(retryTimer);
   try {
     const res = await api.status();
-    if (!res.ok) throw new Error(res.erro || 'Falha ao carregar');
+    const total = res && res.config && Number(res.config.total);
+    if (!res || res.ok !== true || typeof res.status !== 'string' || !total || res.status.length !== total) {
+      throw new Error((res && res.erro) || 'Resposta inválida');
+    }
     const anterior = state.status;
     state.cfg = { ...state.cfg, ...res.config };
     state.status = res.status;
     state.carregado = true;
     reconciliar(anterior);
+    tentativaInicial = 0;
+    $('grid').classList.remove('esperando');
+    $('grid').removeAttribute('aria-busy');
+    $('sync').classList.remove('erro');
     renderTudo();
     $('sync').textContent = `Atualizado às ${new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`;
   } catch (e) {
-    if (!silencioso) $('sync').textContent = 'Não foi possível atualizar agora. Tentando de novo em instantes.';
+    if (!silencioso || !state.carregado) {
+      $('sync').textContent = state.carregado
+        ? 'Não foi possível atualizar agora. Tentando de novo em instantes.'
+        : 'Não consegui carregar os números. Tentando de novo...';
+      $('sync').classList.add('erro');
+    }
+    if (!state.carregado) {
+      const espera = Math.min(20000, 3000 * 2 ** tentativaInicial++);
+      retryTimer = setTimeout(() => atualizar({ silencioso: true }), espera);
+    }
   }
 }
+
+const aindaCarregando = () => {
+  if (state.carregado) return false;
+  toast('Carregando os números, só um instante...');
+  return true;
+};
 
 // Se alguém comprou um número que estava no seu carrinho, ele sai do carrinho com aviso.
 function reconciliar() {
@@ -252,6 +285,8 @@ function renderGrade({ entrada = false } = {}) {
     frag.appendChild(b);
   }
   grid.replaceChildren(frag);
+  grid.classList.toggle('esperando', !state.carregado);
+  if (state.carregado) grid.removeAttribute('aria-busy'); else grid.setAttribute('aria-busy', 'true');
   if (entrada && !reduzMovimento()) {
     grid.classList.remove('entrada');
     void grid.offsetWidth;
@@ -327,6 +362,7 @@ document.addEventListener('keydown', e => {
 $('grid').addEventListener('click', e => {
   const b = e.target.closest('.num');
   if (!b) return;
+  if (aindaCarregando()) return;
   const n = Number(b.dataset.n);
   if (state.status[n] !== 'L') {
     toast(`O número ${pad(n)} já foi ${state.status[n] === 'R' ? 'reservado' : 'vendido'}.`);
@@ -350,6 +386,7 @@ function piscar(nums) {
 }
 
 document.querySelectorAll('[data-lucky]').forEach(btn => btn.addEventListener('click', () => {
+  if (aindaCarregando()) return;
   const qtd = Math.min(Number(btn.dataset.lucky), MAX_RESERVA - state.selected.size);
   if (qtd <= 0) { toast(`Dá pra reservar até ${MAX_RESERVA} números por vez.`); return; }
   const livres = [];
