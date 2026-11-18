@@ -41,7 +41,7 @@ site/ (estático, Cloudflare Pages)  --GET status / POST reservar-->  Apps Scrip
     - `liberarExpirados`, a cada 15 minutos.
   - IDs: `proximoId_` = maior `R####` existente + 1 (não depende do número da linha). `gravarVenda_` é a gravação única (site e venda manual), sempre dentro do lock.
   - `aoEditar`: marcar Pago numa venda EXPIRADA chama `reativarSePago_` (devolve os números se ainda livres; senão anota na Obs). Editar a coluna B de Números reinstala a fórmula.
-  - A aba Vendas é a fonte da verdade: editar colunas A–H de uma linha (ou a rotina de 15 min) chama `sincronizarNumeros_`, que reconstrói Números!C:F a partir das vendas ativas. Linha com números e sem ID ganha ID, data, status, checkbox, qtd e valor; número em duas vendas ativas fica com a primeira e a outra recebe aviso na Obs.
+  - A aba Vendas é a fonte da verdade e o script nunca escreve na aba Números. Números!C:F são fórmulas (uma por linha, em C, com ARRAY_CONSTRAIN/FILTER/REGEXMATCH) que acham a primeira venda ativa (status OK ou vazio) que lista o número; instaladas por `setup()` (`instalarFormulasNumeros_`). Editar C:F reinstala. Editar a aba Vendas chama `completarVendasManuais_` (linha sem ID ganha ID, data, status, checkbox, qtd e valor; número repetido em duas vendas ativas gera aviso na Obs).
   - **Menu Rifa:** registrar venda manual, cancelar reserva e liberar vencidas/sincronizar abas.
   - Limitação: edição manual em Números!C:F no mesmo instante de uma reserva pode ser sobrescrita.
 
@@ -54,7 +54,7 @@ ID: `1CqaLWqCBuR9bqShH9lJ_cfBIsAy_-4cZ2DnaVnSCyaI` (Drive de juliacgsouza@gmail.
   - B10 chave Pix, B11 nome no Pix, B12 cidade no Pix, B13 WhatsApp, B14 data do sorteio, B15 horas de reserva.
   - B18 guarda o link da API.
   - B19 em diante são fórmulas de resultado.
-- **Números:** A Número (texto 000–499) | B Status (ARRAYFORMULA em B2: sem venda = Livre, senão olha o Pago da venda; o script nunca escreve em B) | C Comprador | D WhatsApp | E Venda (ID) | F Data.
+- **Números:** A Número (texto 000–499) | B Status (ARRAYFORMULA em B2: sem venda = Livre, senão olha o Pago da venda) | C:F Comprador, WhatsApp, Venda (ID ou "linha N"), Data — fórmulas que leem a aba Vendas. Nada nesta aba é escrito pelo script.
 - **Vendas:** A ID (R0001…) | B Data | C Comprador | D WhatsApp | E Números | F Qtd | G Valor (número gravado pelo script) | H Status (OK/CONFLITO/EXPIRADA/CANCELADA) | I Pago (checkbox) | J Obs.
 - Existe também uma apresentação antiga, "Rifa Intercâmbio - Imagem", no Drive. Ela não é mais usada.
 

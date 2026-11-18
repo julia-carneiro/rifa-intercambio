@@ -193,10 +193,23 @@ const aindaCarregando = () => {
 };
 
 // Se alguém comprou um número que estava no seu carrinho, ele sai do carrinho com aviso.
+let perdidosRecentes = [];
+
+const avisoPerdidos = (gone, sobrou) =>
+  `Ops, ${gone.length === 1 ? `o número ${pad(gone[0])} acabou de ser reservado` : `os números ${gone.map(pad).join(', ')} acabaram de ser reservados`} por outra pessoa. ` +
+  (sobrou ? 'Tirei da sua lista, confira antes de reservar.' : 'Feche e escolha outros números na lista.');
+
 function reconciliar() {
   const perdidos = [...state.selected].filter(n => state.status[n] !== 'L');
   if (!perdidos.length) return;
   perdidos.forEach(n => state.selected.delete(n));
+  perdidosRecentes = [...new Set([...perdidosRecentes, ...perdidos])];
+  // Se a janela de reserva está aberta, ela mostra na hora o que saiu e por quê.
+  if (sheet.open && !$('stepDados').hidden) {
+    renderResumo(perdidosRecentes);
+    erroForm(avisoPerdidos(perdidosRecentes, state.selected.size > 0));
+    return;
+  }
   toast(perdidos.length === 1
     ? `O número ${pad(perdidos[0])} acabou de ser reservado por outra pessoa e saiu da sua lista.`
     : `Os números ${perdidos.map(pad).join(', ')} acabaram de ser reservados por outras pessoas e saíram da sua lista.`);
@@ -624,6 +637,7 @@ function renderResumo(gone = []) {
 
 $('btnReservar').addEventListener('click', () => {
   if (!state.selected.size) return;
+  perdidosRecentes = [];
   $('stepDados').hidden = false;
   $('stepPix').hidden = true;
   $('formError').hidden = true;
@@ -651,7 +665,9 @@ $('formReserva').addEventListener('submit', async e => {
   const zap = $('zap').value.replace(/\D/g, '');
   if (nome.replace(/[^\p{L}]/gu, '').length < 2) return erroForm('Escreva seu nome só com letras.');
   if (zap.length < 10 || zap.length > 13) return erroForm('Confira seu WhatsApp com DDD.');
-  if (!state.selected.size) return erroForm('Sua lista está vazia. Escolha pelo menos um número.');
+  if (!state.selected.size) {
+    return erroForm(perdidosRecentes.length ? avisoPerdidos(perdidosRecentes, false) : 'Sua lista está vazia. Escolha pelo menos um número.');
+  }
 
   let turnstile = '';
   if (CONFIG.TURNSTILE_SITEKEY && window.turnstile) {
@@ -684,8 +700,9 @@ $('formReserva').addEventListener('submit', async e => {
       const gone = res.conflito.map(Number);
       gone.forEach(n => state.selected.delete(n));
       await atualizar({ silencioso: true });
-      renderResumo(gone);
-      erroForm(`${gone.length === 1 ? 'O número ' + pad(gone[0]) + ' foi reservado' : 'Os números ' + gone.map(pad).join(', ') + ' foram reservados'} por outra pessoa agora mesmo. ${state.selected.size ? 'Tirei da sua lista. Confira e reserve de novo.' : 'Feche e escolha outros números.'}`);
+      perdidosRecentes = [...new Set([...perdidosRecentes, ...gone])];
+      renderResumo(perdidosRecentes);
+      erroForm(avisoPerdidos(perdidosRecentes, state.selected.size > 0));
     } else {
       erroForm(res.erro || 'Não foi possível reservar. Tente de novo.');
     }

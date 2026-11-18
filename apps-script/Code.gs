@@ -23,6 +23,7 @@ function setup() {
   ss.getSheetByName(ABA.VENDAS).getRange('D2:E').setNumberFormat('@');
   ss.getSheetByName(ABA.NUM).getRange('D2:D').setNumberFormat('@');
   instalarFormulaStatus_(ss);
+  instalarFormulasNumeros_(ss);
   ScriptApp.getProjectTriggers().forEach(t => ScriptApp.deleteTrigger(t));
   ScriptApp.newTrigger('aoEditar').forSpreadsheet(ss).onEdit().create();
   ScriptApp.newTrigger('liberarExpirados').timeBased().everyMinutes(15).create();
@@ -36,6 +37,21 @@ function instalarFormulaStatus_(ss) {
   const total = config_().total;
   sh.getRange(3, 2, total - 1, 1).clearContent();
   sh.getRange(2, 2).setFormula(`=ARRAYFORMULA(IF(E2:E${total + 1}="";"Livre";IF(IFERROR(VLOOKUP(E2:E${total + 1};Vendas!A:I;9;FALSE);FALSE)=TRUE;"Pago";"Reservado")))`);
+}
+
+// Colunas C:F da aba Números (Comprador, WhatsApp, Venda, Data) são fórmulas que leem a aba Vendas:
+// cada número procura a primeira venda ativa (status OK ou em branco) que o lista na coluna Números.
+// Venda anotada à mão, cancelada ou com números trocados aparece na hora, sem script. Venda sem ID aparece como "linha N".
+function instalarFormulasNumeros_(ss) {
+  const sh = ss.getSheetByName(ABA.NUM);
+  const total = config_().total;
+  const f = r => `=IFERROR(ARRAY_CONSTRAIN(FILTER({Vendas!$C$2:$C\\Vendas!$D$2:$D\\IF(Vendas!$A$2:$A="";"linha "&ROW(Vendas!$A$2:$A);Vendas!$A$2:$A)\\Vendas!$B$2:$B};` +
+    `((Vendas!$H$2:$H="OK")+(Vendas!$H$2:$H=""))*(Vendas!$E$2:$E<>"")*` +
+    `REGEXMATCH(", "&REGEXREPLACE(Vendas!$E$2:$E&"";"\\D+";", ")&", ";", 0*"&VALUE($A${r})&", "));1;4);"")`;
+  const formulas = Array.from({ length: total }, (_, i) => [f(i + 2), '', '', '']);
+  sh.getRange(2, 3, total, 4).clearContent();
+  sh.getRange(2, 3, total, 1).setFormulas(formulas.map(l => [l[0]]));
+  sh.getRange(2, 6, total, 1).setNumberFormat('dd/MM/yyyy HH:mm');
 }
 
 // ---------- API pública ----------
@@ -238,7 +254,6 @@ function proximoId_(shV) {
 function gravarVenda_({ pedidos, nomeCelula, zap, c, obs, pago }) {
   const ss = SpreadsheetApp.getActive();
   const shV = ss.getSheetByName(ABA.VENDAS);
-  const shN = ss.getSheetByName(ABA.NUM);
   const id = proximoId_(shV);
   const row = shV.getLastRow() + 1;
   const agora = new Date();
@@ -251,11 +266,6 @@ function gravarVenda_({ pedidos, nomeCelula, zap, c, obs, pago }) {
   shV.getRange(row, COL.STATUS).setValue('OK');
   shV.getRange(row, COL.PAGO).insertCheckboxes().setValue(!!pago);
   shV.getRange(row, COL.OBS).setValue(obs);
-
-  const rng = shN.getRange(2, 3, c.total, 4);
-  const extra = rng.getValues();
-  pedidos.forEach(n => { extra[n] = [nomeCelula, zap, id, agora]; });
-  rng.setValues(extra);
   SpreadsheetApp.flush();
   limparCache_();
   return { id, nums, valor, agora };
@@ -314,19 +324,6 @@ function limiteGlobalOk_() {
 
 // ---------- Mudanças de status ----------
 
-// Apaga comprador, WhatsApp, venda e data dos números dessa venda; a fórmula do Status volta para Livre.
-function liberarNumeros_(idVenda) {
-  const c = config_();
-  const rng = SpreadsheetApp.getActive().getSheetByName(ABA.NUM).getRange(2, 3, c.total, 4);
-  const dados = rng.getValues();
-  let mudou = false;
-  dados.forEach((d, i) => {
-    if (d[2] !== idVenda) return;
-    dados[i] = ['', '', '', ''];
-    mudou = true;
-  });
-  if (mudou) rng.setValues(dados);
-}
 
 function aoEditar(e) {
   const sh = e.range.getSheet();
@@ -339,14 +336,21 @@ function aoEditar(e) {
     return;
   }
 
-  if (nome === ABA.NUM) { limparCache_(); return; }
+  if (nome === ABA.NUM) {
+    if (e.range.getLastColumn() >= 3 && e.range.getColumn() <= 6) {
+      instalarFormulasNumeros_(SpreadsheetApp.getActive());
+      SpreadsheetApp.getActive().toast('Comprador, WhatsApp, Venda e Data vêm da aba Vendas; as fórmulas foram reinstaladas.', 'Rifa', 6);
+    }
+    limparCache_();
+    return;
+  }
   if (nome !== ABA.VENDAS) return;
   if (e.range.getColumn() > COL.PAGO || e.range.getLastColumn() < COL.PAGO) {
     if (e.range.getLastRow() < 2 || e.range.getColumn() > COL.STATUS) { limparCache_(); return; }
     const lock = LockService.getScriptLock();
     lock.waitLock(20000);
     try {
-      sincronizarNumeros_();
+      completarVendasManuais_();
     } finally {
       lock.releaseLock();
     }
@@ -383,10 +387,6 @@ function reativarSePago_(shV, row) {
     return;
   }
 
-  const rng = SpreadsheetApp.getActive().getSheetByName(ABA.NUM).getRange(2, 3, c.total, 4);
-  const extra = rng.getValues();
-  pedidos.forEach(n => { extra[n] = [l[COL.NOME - 1], l[COL.ZAP - 1], l[COL.ID - 1], l[COL.DATA - 1]]; });
-  rng.setValues(extra);
   shV.getRange(row, COL.QTD, 1, 2).setValues([[pedidos.length, valor_(pedidos.length, c)]]);
   shV.getRange(row, COL.STATUS).setValue('OK');
   shV.getRange(row, COL.OBS).setValue('Reativada: pago após expirar');
@@ -404,14 +404,12 @@ function liberarExpiradosSemLock_() {
   linhas.forEach((l, i) => {
     const data = l[COL.DATA - 1];
     if (l[COL.STATUS - 1] !== 'OK' || l[COL.PAGO - 1] === true || !(data instanceof Date) || data.getTime() > limite) return;
-    liberarNumeros_(l[COL.ID - 1]);
     const r = i + 2;
     shV.getRange(r, COL.QTD, 1, 2).setValues([[0, 0]]);
     shV.getRange(r, COL.STATUS).setValue('EXPIRADA');
     shV.getRange(r, COL.OBS).setValue('Liberada sem Pix em ' + new Date().toLocaleString('pt-BR'));
     mudou = true;
   });
-  if (liberarOrfaos_(linhas, c)) mudou = true;
   if (mudou) limparCache_();
 }
 
@@ -420,70 +418,50 @@ function liberarExpirados() {
   lock.waitLock(20000);
   try {
     liberarExpiradosSemLock_();
-    sincronizarNumeros_();
+    completarVendasManuais_();
   } finally {
     lock.releaseLock();
   }
 }
 
-// A aba Vendas é a fonte da verdade. Reconstrói Números!C:F a partir das vendas ativas (status OK ou em branco):
-// - linha com números e sem ID ganha ID, data, status OK, checkbox, quantidade e valor;
-// - número que aparece em duas vendas ativas fica com a primeira; a segunda recebe aviso na Obs.
-// Chamar dentro do lock.
-function sincronizarNumeros_() {
+// Completa linhas anotadas à mão na aba Vendas (ID, data, status, checkbox, qtd e valor) e avisa número repetido
+// em duas vendas ativas. A aba Números acompanha sozinha pelas fórmulas. Chamar dentro do lock.
+function completarVendasManuais_() {
   const ss = SpreadsheetApp.getActive();
   const c = config_();
   const shV = ss.getSheetByName(ABA.VENDAS);
   const last = shV.getLastRow();
-  const extra = Array.from({ length: c.total }, () => ['', '', '', '']);
+  if (last < 2) return;
+  const dono = {};
   const conflitos = [];
-  if (last >= 2) {
-    const linhas = shV.getRange(2, 1, last - 1, 10).getValues();
-    linhas.forEach((l, i) => {
-      const status = String(l[COL.STATUS - 1] || '').trim().toUpperCase();
-      if (status && status !== 'OK') return;
-      const nums = [...new Set(String(l[COL.NUMS - 1]).split(/[^\d]+/).filter(Boolean).map(Number))].filter(n => n >= 0 && n < c.total);
-      if (!nums.length) return;
-      const row = i + 2;
-      if (!l[COL.ID - 1]) {
-        l[COL.ID - 1] = proximoId_(shV);
-        if (!(l[COL.DATA - 1] instanceof Date)) l[COL.DATA - 1] = new Date();
-        shV.getRange(row, COL.ZAP, 1, 2).setNumberFormat('@');
-        shV.getRange(row, COL.ID, 1, 2).setValues([[l[COL.ID - 1], l[COL.DATA - 1]]]);
-        shV.getRange(row, COL.STATUS).setValue('OK');
-        if (l[COL.PAGO - 1] !== true) shV.getRange(row, COL.PAGO).insertCheckboxes();
-        if (!l[COL.OBS - 1]) shV.getRange(row, COL.OBS).setValue('Venda anotada na planilha');
-      }
-      shV.getRange(row, COL.NUMS, 1, 3).setValues([[nums.map(n => pad_(n, c.total)).join(', '), nums.length, valor_(nums.length, c)]]);
-      const repetidos = [];
-      nums.forEach(n => {
-        if (extra[n][2]) { repetidos.push(pad_(n, c.total)); return; }
-        extra[n] = [l[COL.NOME - 1], l[COL.ZAP - 1], l[COL.ID - 1], l[COL.DATA - 1]];
-      });
-      if (repetidos.length) {
-        shV.getRange(row, COL.OBS).setValue(`Atenção: ${repetidos.join(', ')} já ${repetidos.length === 1 ? 'é' : 'são'} de outra venda`);
-        conflitos.push(`${l[COL.ID - 1]}: ${repetidos.join(', ')}`);
-      }
-    });
-  }
-  ss.getSheetByName(ABA.NUM).getRange(2, 3, c.total, 4).setValues(extra);
+  shV.getRange(2, 1, last - 1, 10).getValues().forEach((l, i) => {
+    const status = String(l[COL.STATUS - 1] || '').trim().toUpperCase();
+    if (status && status !== 'OK') return;
+    const nums = [...new Set(String(l[COL.NUMS - 1]).split(/[^\d]+/).filter(Boolean).map(Number))].filter(n => n >= 0 && n < c.total);
+    if (!nums.length) return;
+    const row = i + 2;
+    if (!l[COL.ID - 1]) {
+      l[COL.ID - 1] = proximoId_(shV);
+      if (!(l[COL.DATA - 1] instanceof Date)) l[COL.DATA - 1] = new Date();
+      shV.getRange(row, COL.ZAP, 1, 2).setNumberFormat('@');
+      shV.getRange(row, COL.ID, 1, 2).setValues([[l[COL.ID - 1], l[COL.DATA - 1]]]);
+      shV.getRange(row, COL.STATUS).setValue('OK');
+      if (l[COL.PAGO - 1] !== true) shV.getRange(row, COL.PAGO).insertCheckboxes();
+      if (!l[COL.OBS - 1]) shV.getRange(row, COL.OBS).setValue('Venda anotada na planilha');
+    }
+    if (Number(l[COL.QTD - 1]) !== nums.length) shV.getRange(row, COL.QTD, 1, 2).setValues([[nums.length, valor_(nums.length, c)]]);
+    const repetidos = nums.filter(n => dono[n]).map(n => pad_(n, c.total));
+    nums.forEach(n => { if (!dono[n]) dono[n] = l[COL.ID - 1]; });
+    if (repetidos.length) {
+      shV.getRange(row, COL.OBS).setValue(`Atenção: ${repetidos.join(', ')} já ${repetidos.length === 1 ? 'é' : 'são'} de outra venda`);
+      conflitos.push(`${l[COL.ID - 1]}: ${repetidos.join(', ')}`);
+    }
+  });
   SpreadsheetApp.flush();
   limparCache_();
   if (conflitos.length) ss.toast(`Números em mais de uma venda: ${conflitos.join(' | ')}`, 'Rifa', 12);
 }
 
-// Números cuja venda foi apagada à mão da aba Vendas voltam a ficar livres.
-function liberarOrfaos_(linhas, c) {
-  const ids = new Set(linhas.map(l => l[COL.ID - 1]).filter(Boolean));
-  const rng = SpreadsheetApp.getActive().getSheetByName(ABA.NUM).getRange(2, 3, c.total, 4);
-  const dados = rng.getValues();
-  let mudou = false;
-  dados.forEach((d, i) => {
-    if (d[2] && !ids.has(d[2])) { dados[i] = ['', '', '', '']; mudou = true; }
-  });
-  if (mudou) rng.setValues(dados);
-  return mudou;
-}
 
 
 function cancelarVenda() {
@@ -497,7 +475,6 @@ function cancelarVenda() {
   const lock = LockService.getScriptLock();
   lock.waitLock(20000);
   try {
-    liberarNumeros_(id);
     sh.getRange(row, COL.QTD, 1, 2).setValues([[0, 0]]);
     sh.getRange(row, COL.STATUS).setValue('CANCELADA');
     sh.getRange(row, COL.PAGO).setValue(false);
@@ -541,5 +518,3 @@ function registrarVendaManual() {
   }
 }
 
-// Limitação conhecida: reservar_, liberarNumeros_ e liberarOrfaos_ reescrevem Números!C:F inteiro dentro do lock.
-// Uma edição manual nessas colunas no mesmo instante de uma reserva pode ser sobrescrita. Edite pela aba Vendas ou pelo menu.
