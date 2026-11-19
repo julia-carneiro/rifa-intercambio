@@ -162,9 +162,11 @@ async function atualizar({ silencioso = false } = {}) {
       throw new Error((res && res.erro) || 'Resposta inválida');
     }
     const anterior = state.status;
+    const primeiraCarga = !state.carregado;
     state.cfg = { ...state.cfg, ...res.config };
     state.status = res.status;
     state.carregado = true;
+    if (primeiraCarga) state.faixa = paginaComLivre();
     reconciliar(anterior);
     tentativaInicial = 0;
     $('grid').classList.remove('esperando');
@@ -249,10 +251,35 @@ function renderProgresso() {
   const q = path.getPointAtLength(Math.min(len, len * t + 1));
   const ang = Math.atan2(q.y - p.y, q.x - p.x) * 180 / Math.PI;
   $('routePlane').setAttribute('transform', `translate(${p.x} ${p.y}) rotate(${ang})`);
+
+  const trecho = $('trecho');
+  trecho.style.setProperty('--p', state.carregado && total ? vendidos / total : 0);
+  const faltam = total - vendidos;
+  $('trechoTxt').textContent = !state.carregado ? ''
+    : faltam === 0 ? 'Todos os números vendidos! Salzburg, aí vou eu'
+    : `${faltam === 1 ? 'Falta 1 número' : `Faltam ${faltam} números`} para chegar em Salzburg`;
 }
 
 const reduzMovimento = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 const nPaginas = () => Math.ceil(state.cfg.total / porPagina());
+
+function temLivre(pagina) {
+  const ini = pagina * porPagina();
+  return state.status.slice(ini, ini + porPagina()).includes('L');
+}
+
+// Se a página atual está toda vendida, vai para a mais próxima com número livre (prefere as da frente).
+function paginaComLivre() {
+  if (!state.carregado || temLivre(state.faixa)) return state.faixa;
+  const n = nPaginas();
+  for (let d = 1; d < n; d++) {
+    if (state.faixa + d < n && temLivre(state.faixa + d)) return state.faixa + d;
+    if (state.faixa - d >= 0 && temLivre(state.faixa - d)) return state.faixa - d;
+  }
+  return state.faixa;
+}
+
+const algumLivre = (de, ate) => { for (let i = de; i <= ate; i++) if (temLivre(i)) return true; return false; };
 
 function renderPagina() {
   const total = state.cfg.total;
@@ -264,12 +291,16 @@ function renderPagina() {
   $('totalLivres').textContent = state.carregado ? ` (${[...state.status].filter(s => s === 'L').length})` : '';
   $('prev').disabled = state.faixa === 0;
   $('next').disabled = state.faixa === n - 1;
+  const cheia = state.carregado && !temLivre(state.faixa);
+  $('prev').classList.toggle('chama', cheia && algumLivre(0, state.faixa - 1));
+  $('next').classList.toggle('chama', cheia && algumLivre(state.faixa + 1, n - 1));
 
   const dots = $('dots');
   if (dots.children.length !== n) dots.replaceChildren(...Array.from({ length: n }, () => document.createElement('i')));
   [...dots.children].forEach((d, i) => {
     d.classList.toggle('atual', i === state.faixa);
     d.classList.toggle('tem', [...state.selected].some(s => Math.floor(s / porPagina()) === i));
+    d.classList.toggle('cheia', state.carregado && !temLivre(i));
   });
 }
 
@@ -561,6 +592,7 @@ posicionarEmbarque();
 mqCelular.addEventListener('change', () => {
   const primeiro = state.faixa * (mqCelular.matches ? 100 : 50);
   state.faixa = Math.floor(primeiro / porPagina());
+  state.faixa = paginaComLivre();
   renderPagina();
   renderGrade();
 });
@@ -584,7 +616,7 @@ function mostrarTela(tela, { voo = false } = {}) {
     state.tela = tela;
     document.body.classList.toggle('na-grade', tela === 'numeros');
     window.scrollTo({ top: 0, behavior: 'instant' });
-    if (tela === 'numeros') renderGrade({ entrada: true });
+    if (tela === 'numeros') { state.faixa = paginaComLivre(); renderPagina(); renderGrade({ entrada: true }); }
     else enquadrarMapa(800);
     renderCarrinho();
   };
